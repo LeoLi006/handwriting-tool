@@ -6,8 +6,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 def plot_image(text, font_path, size, width, height=None, cancel_check=None):
     data = json.loads(text)
-    if not isinstance(data, dict) or set(data)-{'xlim','ylim','axes','points','lines','labels'}:
-        raise ValueError('仅接受 xlim、ylim、axes、points、lines、labels 字段')
+    if not isinstance(data, dict) or set(data)-{'xlim','ylim','axes','points','lines','labels','curves'}:
+        raise ValueError('仅接受 xlim、ylim、axes、points、lines、labels、curves 字段')
 
     def number(value):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or abs(value)>1e9:
@@ -54,6 +54,18 @@ def plot_image(text, font_path, size, width, height=None, cancel_check=None):
         if xmin<=0<=xmax:
             a,b=point([0,ymin]),point([0,ymax]); segment(a,b,'solid')
             draw.line((b[0]-5,b[1]+9,*b,b[0]+5,b[1]+9),fill=ink,width=2)
+    curves = data.get('curves', [])
+    if not isinstance(curves, list) or len(curves) > 16:
+        raise ValueError('curves 必须是数组，最多 16 条曲线')
+    for vertices in curves:
+        if not isinstance(vertices, list) or not 2 <= len(vertices) <= 4096:
+            raise ValueError('每条曲线需要 2 至 4096 个坐标点')
+        pixels = []
+        for vertex in vertices:
+            if cancel_check:
+                cancel_check()
+            pixels.append(point(vertex))
+        draw.line(pixels, fill=ink, width=max(2, round(size*.065)), joint='curve')
     for category, allowed in [('lines',{'from','to','style'}),('points',{'x','y','kind','label'}),('labels',{'x','y','text'})]:
         items=data.get(category,[])
         if not isinstance(items,list) or len(items)>500:

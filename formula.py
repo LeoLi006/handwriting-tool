@@ -185,6 +185,10 @@ def normalize(s: str) -> str:
                 out.append(("\\" + v) if v else "")
                 i = j
                 continue
+            if name in {'lt', 'gt'}:
+                out.append('<' if name == 'lt' else '>')
+                i = j
+                continue
             out.append(s[i:j])
             i = j
             continue
@@ -233,8 +237,36 @@ _BRACED_ENVS = {"cases"}
 _MATRIX_ENVS = {"matrix", "pmatrix", "bmatrix", "vmatrix", "Bmatrix", "array"}
 
 
-def _make_brace(font_path, h, color, char='{'):
-    """用 PIL 把 '{' 缩放成高度约 h 的大括号 PNG。"""
+def _make_brace(font_path, h, color, char='{', font_size=40):
+    """Keep curly-brace pen width tied to the text, not the number of rows."""
+    if char in '{}':
+        scale = 4
+        w = max(8, round(font_size * .42))
+        pen = max(1, font_size * .045)
+        mid = (h - 1) / 2
+        inset = min(mid / 3, font_size * .23)
+        left, stem, tip = pen, w * .46, w - pen - 1
+        top = pen
+        mask = Image.new('L', (w * scale, h * scale))
+        draw = ImageDraw.Draw(mask)
+
+        def bezier(a, b, c, d):
+            for i in range(25):
+                t = i / 24
+                u = 1 - t
+                yield tuple(u**3*p + 3*u*u*t*q + 3*u*t*t*r + t**3*s
+                            for p, q, r, s in zip(a, b, c, d))
+
+        upper = list(bezier((tip, top), (stem, top), (stem, top + inset / 2),
+                            (stem, top + inset)))
+        upper += list(bezier((stem, mid-inset), (stem, mid-inset/2),
+                             (stem, mid), (left, mid)))
+        points = upper + [(x, 2*mid-y) for x, y in reversed(upper[:-1])]
+        draw.line([(round((w-1-x if char == '}' else x)*scale), round(y*scale))
+                   for x, y in points], fill=255, width=max(1, round(pen*scale)), joint='curve')
+        img = Image.new('RGBA', (w, h), tuple(color[:3]) + (255,))
+        img.putalpha(mask.resize((w,h), Image.Resampling.LANCZOS))
+        return img
     probe = ImageFont.truetype(font_path, 100)
     l, t, r, b = probe.getbbox(char)
     gh = max(1, b - t)
@@ -275,14 +307,16 @@ def _render_environment(env, body, font_path, font_size, dpi, color):
     gap = int(font_size * 0.4)
     row_gap = int(font_size * 0.2)
     col_w = [0] * ncol
-    row_h = []
+    row_h, row_above = [], []
     for imgs in grid:
-        h = font_size
+        above = max((im.above for im in imgs if im is not None), default=0)
+        depth = max((im.depth for im in imgs if im is not None), default=0)
+        extra = max(0, font_size - above - depth)
         for ci, im in enumerate(imgs):
             if im:
                 col_w[ci] = max(col_w[ci], im.width)
-                h = max(h, im.height)
-        row_h.append(h)
+        row_h.append(above + depth + extra)
+        row_above.append(above + extra // 2)
 
     pad = int(font_size * 0.2)
     total_h = sum(row_h) + row_gap * (len(grid) - 1)
@@ -293,9 +327,9 @@ def _render_environment(env, body, font_path, font_size, dpi, color):
     delimiters = {'cases': ('{', ''), 'pmatrix': ('(', ')'), 'bmatrix': ('[', ']'),
                   'Bmatrix': ('{', '}'), 'vmatrix': ('|', '|')}
     left_char, right_char = delimiters.get(env, ('', ''))
-    right_brace = _make_brace(font_path, total_h, color, right_char) if right_char else None
+    right_brace = _make_brace(font_path, total_h, color, right_char, font_size) if right_char else None
     if left_char:
-        brace = _make_brace(font_path, total_h, color, left_char)
+        brace = _make_brace(font_path, total_h, color, left_char, font_size)
         brace_w = brace.width + int(font_size * 0.18)
     total_w = brace_w + sum(col_w) + gap * max(0, ncol - 1) + pad
     if right_brace:
@@ -308,7 +342,7 @@ def _render_environment(env, body, font_path, font_size, dpi, color):
         x = brace_w
         for ci, im in enumerate(imgs):
             if im is not None:
-                oy = y + (h - im.height) // 2
+                oy = y + row_above[ri] - im.above
                 canvas.paste(im.image, (x, oy), im.image)
                 if ri == 0 and ci == 0:
                     top_above = oy + im.above
@@ -320,6 +354,8 @@ def _render_environment(env, body, font_path, font_size, dpi, color):
     if right_brace is not None:
         canvas.paste(right_brace, (total_w - right_brace.width, (total_h - right_brace.height) // 2), right_brace)
 
+    if env == 'cases':
+        top_above = total_h // 2 + round(font_size * .25)
     depth = max(0, min(total_h, total_h - top_above))
     return Formula(canvas, depth, env)
 

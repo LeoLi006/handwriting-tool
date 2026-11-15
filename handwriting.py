@@ -251,6 +251,7 @@ def _emit_text(s, blocks, style="text", lvl=0):
 
 def markdown_to_blocks(md: str, include_locations=False):
     """Keep tables and fenced diagrams rather than silently discarding them."""
+    md = md.removeprefix('\ufeff')
     from structured_content import split_table_row, table_separator
     blocks, buf = [], []
     for match in re.finditer(r'[\x00-\x08\x0b\x0c\x0e-\x1f]',md):
