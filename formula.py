@@ -18,13 +18,14 @@ mathtext 只支持 LaTeX 的一个子集, 本模块负责:
 
 import os
 import re
+from contextvars import ContextVar
+from functools import wraps
 import numpy as np
+from math_quality import LOCK as _quality_lock
 
 import matplotlib
 matplotlib.use("Agg")
 
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib import font_manager as fm
 from PIL import Image, ImageDraw, ImageFont
 
@@ -207,12 +208,24 @@ def normalize(s: str) -> str:
 # ---------------------------------------------------------------------------
 
 class Formula:
-    __slots__ = ("image", "depth", "source")
+    __slots__ = ("image", "depth", "source", "_master", "fonts")
 
     def __init__(self, image, depth, source):
         self.image = image
         self.depth = depth          # 基线以下像素
         self.source = source
+        self._master = None
+        self.fonts = ()
+
+    def resized(self, size):
+        """Always sample the retained high-resolution original, not a thumbnail."""
+        size = tuple(max(1, int(v)) for v in size)
+        master, depth = self._master or (self.image, self.depth)
+        result = Formula(master.resize(size, Image.Resampling.LANCZOS),
+                         round(depth * size[1] / master.height), self.source)
+        result._master = (master, depth)
+        result.fonts = self.fonts
+        return result
 
     @property
     def height(self):
@@ -229,6 +242,36 @@ class Formula:
 
 _cache = {}
 _font_versions = {}
+_render_level = ContextVar('formula_render_level', default=0)
+_quality_cache = {}
+
+
+def _supersampled(fn):
+    @wraps(fn)
+    def render(latex, font_path=DEFAULT_FONT, font_size=40, dpi=150, color=(28,30,66)):
+        with _quality_lock:
+            if _render_level.get():
+                return fn(latex, font_path, font_size, dpi, color)
+            stat = os.stat(font_path)
+            key = (latex, font_path, font_size, dpi, tuple(color), stat.st_mtime_ns, stat.st_size)
+            if key in _quality_cache:
+                return _quality_cache[key]
+            token = _render_level.set(1)
+            try:
+                # All recursive fractions/environments/boxes compose at 3x;
+                # only the completed expression is reduced to display pixels.
+                high = fn(latex, font_path, font_size*3, dpi*3, color)
+            finally:
+                _render_level.reset(token)
+                # Leaf images are high resolution too. Keep only completed
+                # expressions in the bounded cache, not every intermediate.
+                _cache.clear()
+            result = high.resized((round(high.width/3), round(high.height/3)))
+            if len(_quality_cache) >= 96:
+                _quality_cache.pop(next(iter(_quality_cache)))
+            _quality_cache[key] = result
+            return result
+    return render
 
 _ENV_FIND = re.compile(
     r"\\begin\{(cases|aligned|alignedat|gathered|split|matrix|pmatrix|"
@@ -343,21 +386,23 @@ def _render_environment(env, body, font_path, font_size, dpi, color):
         for ci, im in enumerate(imgs):
             if im is not None:
                 oy = y + row_above[ri] - im.above
-                canvas.paste(im.image, (x, oy), im.image)
+                canvas.alpha_composite(im.image, (x, oy))
                 if ri == 0 and ci == 0:
                     top_above = oy + im.above
             x += col_w[ci] + gap
         y += h + row_gap
 
     if brace is not None:
-        canvas.paste(brace, (0, (total_h - brace.height) // 2), brace)
+        canvas.alpha_composite(brace, (0, (total_h - brace.height) // 2))
     if right_brace is not None:
-        canvas.paste(right_brace, (total_w - right_brace.width, (total_h - right_brace.height) // 2), right_brace)
+        canvas.alpha_composite(right_brace, (total_w - right_brace.width, (total_h - right_brace.height) // 2))
 
     if env == 'cases':
         top_above = total_h // 2 + round(font_size * .25)
     depth = max(0, min(total_h, total_h - top_above))
-    return Formula(canvas, depth, env)
+    result = Formula(canvas, depth, env)
+    result.fonts = tuple(sorted({font for row in grid for cell in row if cell for font in cell.fonts}))
+    return result
 
 
 def _compose(parts, font_size, gap):
@@ -369,9 +414,11 @@ def _compose(parts, font_size, gap):
     canvas = Image.new("RGBA", (max(1, w), max(1, h)), (0, 0, 0, 0))
     x = 0
     for p in parts:
-        canvas.paste(p.image, (int(x), int(above - p.above)), p.image)
+        canvas.alpha_composite(p.image, (int(x), int(above - p.above)))
         x += p.width + gap
-    return Formula(canvas, depth, "compose")
+    result = Formula(canvas, depth, "compose")
+    result.fonts = tuple(sorted({font for part in parts for font in part.fonts}))
+    return result
 
 
 def _boxed_segments(text):
@@ -411,12 +458,15 @@ def _boxed_segments(text):
 def _frame_formula(formula, font_size, color):
     pad = max(6, round(font_size * 0.22))
     canvas = Image.new('RGBA', (formula.width + 2 * pad, formula.height + 2 * pad))
-    canvas.paste(formula.image, (pad, pad), formula.image)
+    canvas.alpha_composite(formula.image, (pad, pad))
     ImageDraw.Draw(canvas).rectangle((1, 1, canvas.width - 2, canvas.height - 2),
                                     outline=tuple(color[:3]) + (255,), width=max(1, round(font_size / 24)))
-    return Formula(canvas, formula.depth + pad, 'boxed')
+    result = Formula(canvas, formula.depth + pad, 'boxed')
+    result.fonts = formula.fonts
+    return result
 
 
+@_supersampled
 def render_formula(latex: str, font_path: str = DEFAULT_FONT, font_size: int = 40,
                    dpi: int = 150, color=(28, 30, 66)) -> Formula:
     """渲染单个公式, 返回 Formula。font_size 为像素(与正文一致)。"""
@@ -461,7 +511,7 @@ def render_formula(latex: str, font_path: str = DEFAULT_FONT, font_size: int = 4
         canvas = Image.new('RGBA',(width,num.height+den.height+4*gap))
         canvas.alpha_composite(num.image,((width-num.width)//2,0))
         bar_y = num.height+gap
-        ImageDraw.Draw(canvas).line((0,bar_y,width,bar_y),fill=tuple(color[:3])+(255,),width=2)
+        ImageDraw.Draw(canvas).line((0,bar_y,width,bar_y),fill=tuple(color[:3])+(255,),width=max(1,round(font_size*.045)))
         canvas.alpha_composite(den.image,((width-den.width)//2,num.height+3*gap))
         fraction = Formula(canvas,canvas.height-bar_y-round(font_size*.25),'fraction')
         parts=[]
@@ -519,50 +569,18 @@ def render_formula(latex: str, font_path: str = DEFAULT_FONT, font_size: int = 4
     if not expr:
         raise ValueError("空公式")
 
-    family = _register(font_path)
-    matplotlib.rcParams.update({
-        "mathtext.fontset": "custom",
-        "mathtext.rm": family, "mathtext.it": family,
-        "mathtext.bf": family, "mathtext.cal": family, "mathtext.sf": family,
-        "mathtext.default": "regular",     # 字母直立, 更接近手写
-        "font.family": family,
-    })
-    # matplotlib 的 size 单位是磅: 1pt = dpi/72 像素, 故按像素换算
-    size_pt = font_size * 72.0 / dpi
-    prop = fm.FontProperties(fname=font_path, size=size_pt)
-
-    # 画布留足空间, 防止长公式/深分数被裁掉
-    w_px = max(240, int(len(expr) * font_size * 0.85) + 120)
-    h_px = max(160, int(font_size * 6)) + 120
-    fig = Figure(figsize=(w_px / dpi, h_px / dpi), dpi=dpi)
-    fig.patch.set_alpha(0.0)
-    canvas = FigureCanvasAgg(fig)
-
-    y_frac = 0.5
-    color = _hex(color)
-    # 关键: matplotlib 只有在文本被 $...$ 包裹时才按数学公式排版,
-    # normalize() 已去掉外层 $, 这里必须补回来, 否则会当普通文本逐字渲染。
-    fig.text(0.02, y_frac, "$" + expr + "$", fontproperties=prop, color=color,
-             va="baseline", ha="left")
-    canvas.draw()
-
-    buf = np.asarray(canvas.buffer_rgba())
-    alpha = buf[:, :, 3]
-    rows = np.where(alpha.any(axis=1))[0]
-    cols = np.where(alpha.any(axis=0))[0]
-    if len(rows) == 0 or len(cols) == 0:
+    _register(font_path)
+    from math_quality import raster
+    parsed, fonts = raster(expr, font_path, font_size, dpi)
+    alpha = Image.fromarray(np.asarray(parsed.image).copy(), "L")
+    if alpha.getbbox() is None:
         raise ValueError(f"渲染为空: {latex!r}")
-
-    top, bottom = int(rows[0]), int(rows[-1]) + 1
-    left, right = int(cols[0]), int(cols[-1]) + 1
-    sub = buf[top:bottom, left:right]
-    img = Image.fromarray(sub, "RGBA")
-
-    baseline_row = (1.0 - y_frac) * buf.shape[0]
-    depth = int(round(bottom - baseline_row))
-    depth = max(0, min(depth, img.height))     # 夹紧
+    img = Image.new('RGBA', alpha.size, _hex(color))
+    img.putalpha(alpha)
+    depth = max(0, min(round(parsed.depth), img.height))
 
     f = Formula(img, depth, latex)
+    f.fonts = fonts
     _cache[key] = f
     return f
 

@@ -74,8 +74,7 @@ def _cell_lines(renderer, text, width, size):
                 if scale < 1:
                     renderer.issue('警告', '表格公式', f'{renderer.location}：公式已等比缩放至 {scale:.0%}，请检查可读性')
                     from formula import Formula
-                    value = Formula(value.image.resize((max(1, round(value.width*scale)), max(1, round(value.height*scale))), Image.Resampling.LANCZOS),
-                                    round(value.depth*scale), value.source)
+                    value = value.resized((round(value.width*scale), round(value.height*scale)))
                 if x and x + value.width > width:
                     finish()
                 parts.append(('math', value, x))

@@ -598,7 +598,16 @@ class Renderer:
         for notice in notices:
             warnings.warn(f'{self.location}，公式「{latex[:100]}」：{notice.message}', UserWarning)
         if self.formula_variation:
-            result = fml.Formula(self._deform_component(result.image, self.formula_variation), result.depth, result.source)
+            image, depth = result._master or (result.image, result.depth)
+            previous = self.glyph_variation
+            self.glyph_variation = self.formula_variation
+            try:
+                deformed = self._deform_char(image, self.size * image.height / result.height)
+            finally:
+                self.glyph_variation = previous
+            high = fml.Formula(deformed, depth, result.source)
+            high.fonts = result.fonts
+            result = high.resized(result.image.size)
         return result
 
     def _deform_component(self, image, amount):
@@ -685,8 +694,7 @@ class Renderer:
                             (self.h-self.top-self.bottom)*.9/max(1, value.height))
                 if scale < 1:
                     self.issue('警告', '行内公式', f'超出可用版面，已等比缩放至 {scale:.0%}；过小时请拆分')
-                    value = fml.Formula(value.image.resize((max(1, round(value.width*scale)), max(1, round(value.height*scale))), Image.Resampling.LANCZOS),
-                                        round(value.depth*scale), value.source)
+                    value = value.resized((round(value.width*scale), round(value.height*scale)))
                 if used and used+value.width > available:
                     flush()
                 parts.append(('math', value, used))
@@ -732,10 +740,7 @@ class Renderer:
         shrink_note=None
         if s < 1:
             shrink_note=self.issue('警告', '独立公式', f'超出可用版面，已等比缩放至 {s:.0%}；{split_reason}；请检查可读性')
-            fi = fml.Formula(
-                fi.image.resize((max(1, int(fi.width * s)),
-                                 max(1, int(fi.height * s)))),
-                int(fi.depth * s), fi.source)
+            fi = fi.resized((round(fi.width*s), round(fi.height*s)))
         gap = max(6, int(self.line_spacing*.18))
         self._ensure(fi.height+2*gap)
         if shrink_note:shrink_note.page=self.page_count
