@@ -4,9 +4,20 @@
 
 ## 开始使用
 
+**下载最新发行版：[GitHub Releases](https://github.com/LeoLi006/handwriting-tool/releases/latest)**。
+
+| 系统 | 下载文件 | 启动方式 |
+|---|---|---|
+| Windows 64 位 | `handwriting-tool-windows-x64.zip` | 完整解压，双击 `启动GUI.vbs` |
+| Mac Apple Silicon（M 系列） | `handwriting-tool-macos-arm64.dmg` 或 `.zip` | DMG 拖入 Applications，或解压 ZIP，打开 `Mojian.app` |
+| Mac Intel | `handwriting-tool-macos-x86_64.dmg` 或 `.zip` | 同上 |
+| 源码 | `handwriting-tool-base.zip` | 需自行安装 Python 和依赖 |
+
+平台包包含 Python、基础字体和必要依赖，无需 Office 或 LaTeX，基础转换首次也可离线。Mac 建议 macOS 15 或更高；两个架构分别在原生 macOS 15 CI 中验证。Mac 应用未做 Apple Developer 签名/公证，遇到系统拦截请在“系统设置 → 隐私与安全性”审核后允许打开，不需要关闭系统安全功能。Release 附验证报告、精确字节数和 `SHA256SUMS.txt`；验证范围不包括所有 Mac、系统版本或 Gatekeeper 下载隔离场景。构建与发布细节见下文。
+
 **Leo 快捷入口**：可将墨笺接入 [Leo 桌面伙伴](https://github.com/LeoLi006/leo-desktop) 的应用模块，在桌宠快捷栏或搜索中直接打开。沿用墨笺独立窗口，本地转换，不需要模型 API；支持停用/移除入口。另提供单 Markdown 文件导入/预览接口（不自动生成、不安装依赖），以及本机接入脚本与不含个人路径的数据模块包，见 [Leo 接入说明](integrations/leo/README.md)。
 
-**Windows 解压即用版**：`handwriting-tool-windows-x64.zip` 已带 Python 3.13.17、Tcl/Tk、基础字体及全部必要依赖，接收者不必安装 Python、Office 或 LaTeX，首次基础转换可离线。完整解压到可写目录后双击 `启动GUI.vbs`。目前只对 Windows x64 做同机隔离验证，未在干净虚拟机验证。
+**Windows 解压即用版**：`handwriting-tool-windows-x64.zip` 已带 Python 3.13.17、Tcl/Tk、基础字体及全部必要依赖，接收者不必安装 Python、Office 或 LaTeX，首次基础转换可离线。完整解压到可写目录后双击 `启动GUI.vbs`。新版发布流水线在 GitHub 托管的 Windows 环境中重新解压验证；详细结果以对应 Release 的验证报告为准。
 
 **基础字体源码版**：需要带 tkinter 的 Python 3.10+。下载源码 ZIP 并解压，在项目目录运行：
 
@@ -132,3 +143,11 @@ Windows 构建使用官方完整 Python ZIP，按官方 SHA-256 校验；12 个�
 核心模块：`gui.py`（界面）、`app_settings.py`（设置/预设）、`handwriting.py`（排版）、`batch_tasks.py`（批量任务）、`managed_output.py`（结果发布）、`word_reader.py`（Word）、`formula.py`（公式）、`font_manager.py`（字体）、`pdf_export.py`（PDF）。
 
 无终端启动相关模块：`启动GUI.vbs`、`launch_gui.ps1`、`gui_launcher.py`。表格和示意图由 `table_render.py`、`structured_content.py` 处理；界面字体缩放由 `ui_scaling.py` 处理。
+
+## 原生打包与发布
+
+版本号见 `VERSION`。`.github/workflows/release.yml` 在版本或构建入口变更时自动构建，亦支持手动运行。三个原生构建任务全部验证通过后才发布 Release；失败时不会发布半套平台包。已发布版本不覆盖，下一次发布应递增版本号。
+
+Windows 使用 `python tools/build_windows.py` 和 `python tools/verify_windows.py`，从已锁定 SHA-256 的官方 Python ZIP 与 wheel 构建。Mac 在对应架构的 macOS 上先安装 `tools/windows-pins.txt`（共用运行依赖版本）及 `pyinstaller==6.16.0`，再运行 `python tools/build_macos.py`，生成 `.app` ZIP、DMG 和验证报告。PyInstaller 仅为构建工具，不为 GUI 增加新的运行框架。Mac 不能在 Windows 上交叉构建。
+
+Mac 用户配置、缓存和启动日志位于 `~/Library/Application Support/Mojian/`，不写入应用包，也不包含在发行附件中。发行包附 Python、Tcl/Tk、字体及第三方依赖授权；打包只使用源码白名单，排除私人作业、用户配置和本地测试结果。

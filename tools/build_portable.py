@@ -12,7 +12,8 @@ def build(destination=None):
     destination=Path(destination or ROOT/'dist'/'handwriting-tool-base.zip')
     destination.parent.mkdir(parents=True,exist_ok=True)
     files=list(ROOT.glob('*.py'))
-    files += [ROOT/name for name in ('requirements.txt','README.md','使用说明书.md','启动GUI.vbs','launch_gui.ps1')]
+    files += [ROOT/name for name in ('requirements.txt','README.md','使用说明书.md','启动GUI.vbs','launch_gui.ps1','VERSION')]
+    files += list((ROOT/'.github'/'workflows').glob('*.yml'))
     files += list((ROOT/'tests').glob('*.py'))+list((ROOT/'tools').glob('*.py'))
     files += list((ROOT/'docs').glob('*.md'))
     files += [p for p in (ROOT/'integrations'/'leo').glob('*') if p.suffix in {'.py','.ps1','.json','.md'}]
