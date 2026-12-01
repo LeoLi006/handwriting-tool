@@ -20,8 +20,14 @@ def verify(base, output):
     from preview_cache import PreviewCache
     from PIL import Image, ImageChops
     import handwriting as hw
-    assert Path(hw.FALLBACK).resolve().is_relative_to(base)
-    sample = base/'examples'/'regression'/'参数对照.md'
+    # PyInstaller's macOS bundle splits symlinked data and binaries between
+    # Contents/Resources and Contents/Frameworks. Validate against the whole
+    # bundle, never the developer checkout or only one of these directories.
+    bundle = Path(sys.executable).resolve().parent.parent
+    assert bundle.name == 'Contents'
+    assert Path(hw.FALLBACK).resolve().is_relative_to(bundle)
+    assets = Path(hw.FALLBACK).resolve().parent.parent
+    sample = assets/'examples'/'regression'/'参数对照.md'
     params = dict(jitter=.1, glyph_variation=.7)
     with warnings.catch_warnings(record=True):
         png = generate_document(sample, output/'png', **params)
@@ -47,7 +53,7 @@ def verify(base, output):
     external = []
     for module in list(sys.modules.values()):
         path = getattr(module, '__file__', None)
-        if path and Path(path).is_file() and not Path(path).resolve().is_relative_to(base):
+        if path and Path(path).is_file() and not Path(path).resolve().is_relative_to(bundle):
             external.append(Path(path).name)
     assert not external, external
     report = dict(platform='macOS', architecture=platform.machine(), system=platform.mac_ver()[0],
